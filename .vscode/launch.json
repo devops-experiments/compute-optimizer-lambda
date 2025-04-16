@@ -1,0 +1,26 @@
+{
+    "configurations": [
+        {
+            "type": "aws-sam",
+            "request": "direct-invoke",
+            "name": "trusted-advisor-lambda:app.lambda_handler (python3.12)",
+            "invokeTarget": {
+                "target": "template",
+                "templatePath": "template.yaml",
+                "logicalId": "FinOps"
+            },
+            "lambda": {
+                "runtime": "python3.12",
+                "payload": {
+                    "path": "events/start.json"
+                },
+                "environmentVariables": {
+                    "INCLUDE_ACCOUNTS": "[\"043805380269\"]",
+                    "EXCLUDE_ACCOUNTS": "[]",
+                    "LOG_LEVEL": "INFO",
+                    "MAX_THREADS": "3"
+                }
+            }
+        }
+    ]
+}
