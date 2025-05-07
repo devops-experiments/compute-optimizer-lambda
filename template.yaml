@@ -1,0 +1,27 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  trusted advisor SAM Template
+Globals:
+  Function:
+    Timeout: 1200
+    LoggingConfig:
+      LogFormat: JSON
+Resources:
+  FinOps:
+    Type: AWS::Serverless::Function 
+    Properties:
+      FunctionName: aws-p-1-app-us-east-1-trusted-advisor-lmb
+      CodeUri: lambda/
+      Handler: cost.lambda_handler
+      Runtime: python3.13
+      MemorySize: 1024 # Switch to 1024 for success
+      Architectures:
+      - x86_64
+      Environment:
+        Variables:
+          INCLUDE_ACCOUNTS: []
+          EXCLUDE_ACCOUNTS: []
+          LOG_LEVEL: INFO
+          MAX_THREADS: 3
+      
