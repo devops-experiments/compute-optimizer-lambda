@@ -11,7 +11,7 @@ Resources:
   FinOps:
     Type: AWS::Serverless::Function 
     Properties:
-      FunctionName: aws-p-1-app-us-east-1-trusted-advisor-lmb
+      FunctionName: aws-p-1-app-us-east-1-compute-optimizer-lmb
       CodeUri: lambda/
       Handler: cost.lambda_handler
       Runtime: python3.13
@@ -22,7 +22,7 @@ Resources:
         Variables:
           INCLUDE_ACCOUNTS: []
           EXCLUDE_ACCOUNTS: []
-          S3: cma-aws-prod-1-lambda-source
+          S3: cma-aws-prod-1-computeoptimizer-report
           LOG_LEVEL: INFO
           MAX_THREADS: 3
       

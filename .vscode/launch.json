@@ -17,7 +17,7 @@
                 "environmentVariables": {
                     "INCLUDE_ACCOUNTS": "[]",
                     "EXCLUDE_ACCOUNTS": "[]",
-                    "S3": "cma-aws-prod-1-lambda-source",
+                    "S3": "cma-aws-prod-1-computeoptimizer-report",
                     "LOG_LEVEL": "ERROR",
                     "MAX_THREADS": "3"
                 }

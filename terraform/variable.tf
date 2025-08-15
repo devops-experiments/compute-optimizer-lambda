@@ -44,6 +44,10 @@ variable "lambda_function_name" {
   type        = string
 }
 
+variable "description" {
+  description = "Short description for the lambda function"
+  type        = string
+}
 variable "lambda_handler_name" {
   description = ""
   type        = string
@@ -112,7 +116,7 @@ variable "lambda_sg_ingress_rules" {
   default = []
 }
 
-variable "lambda_source_location" {
+variable "lambda_source" {
   description = "Path to location that contains the lambda code"
   type        = string
 }
