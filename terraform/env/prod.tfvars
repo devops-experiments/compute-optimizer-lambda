@@ -43,7 +43,7 @@ lambda_memory_size  = 256
 apply_vpc_config    = false
 
 #Bucket
-s3_bucket     = "globalroles"
+s3_bucket     = "computeoptimizer"
 s3_versioning = { enabled = false, mfa_delete = false }
 
 

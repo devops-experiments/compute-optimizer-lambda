@@ -12,11 +12,12 @@
             "lambda": {
                 "runtime": "python3.13",
                 "payload": {
-                    "path": "events/start.json"
+                    "path": "events/report.json"
                 },
                 "environmentVariables": {
                     "INCLUDE_ACCOUNTS": "[]",
                     "EXCLUDE_ACCOUNTS": "[]",
+                    "S3": "cma-aws-prod-1-lambda-source",
                     "LOG_LEVEL": "ERROR",
                     "MAX_THREADS": "3"
                 }

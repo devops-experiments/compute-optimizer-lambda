@@ -8,12 +8,15 @@ from collections import defaultdict
 from functools import partial
 import json
 import csv
+import sys
+from io import StringIO
 
 """Environment Variables:
 LOG_LEVEL
 MAX_THREADS
 INCLUDE_ACCOUNTS
 EXCLUDE_ACCOUNTS
+S3
 """
 
 config = Config(retries={"max_attempts": 10, "mode": "standard"})
@@ -35,6 +38,12 @@ if "INCLUDE_ACCOUNTS" in os.environ:
 
 if "EXCLUDE_ACCOUNTS" in os.environ:
     exclude_accounts = json.loads(os.environ["EXCLUDE_ACCOUNTS"])
+
+if "S3" in os.environ:
+    S3 = os.environ["S3"]
+else:
+    logger.error("ERROR: Missing S3 Bucket Name.")
+    sys.exit(1)
 
 
 def map_ou_account(ou_dict, account):
@@ -127,7 +136,7 @@ def retrieve_rds_database_recommendations(
         logger.info(recommendations_list)
 
     except Exception as e:
-        print(f"Error retrieving RDS instance recommendations: {e}")
+        logger.error(f"Error retrieving RDS instance recommendations: {e}")
         return
 
 
@@ -176,6 +185,7 @@ def populate_instance_recommendations(
     instance_type_key: str = "instanceArn",
     current_type_key: str = "currentInstanceType",
     recommendation_type_key: str = "instanceType",
+    external_metrics_status: str = "externalMetricStatus",
 ):
     recommendations_list = list()
     for recommendation in response[recommendation_key]:
@@ -193,6 +203,7 @@ def populate_instance_recommendations(
                 ]["estimatedMonthlySavings"],
                 recommendation[current_type_key],
                 recommendation[recommendation_options_key][0][recommendation_type_key],
+                recommendation[external_metrics_status],
             )
         )
     return recommendations_list
@@ -200,15 +211,24 @@ def populate_instance_recommendations(
 
 def lambda_handler(event, context):
     account_list = list()
+    report_name = "optimization"
     if include_accounts:
-        account_list = set(include_accounts)
+        account_list.extend(set(include_accounts))
     else:
         ou_dict = populate_ou_dict()
-        account_list = (
-            ou_dict["prod"] | ou_dict["production"] | ou_dict["shared services"]
-        )
-        # account_list = ou_dict["dev"] | ou_dict["sandbox"]
-        # account_list = ou_dict["qa"] | ou_dict["non-production"]
+        env = event.get("env", [])
+        if "dev" in env:
+            account_list.extend(ou_dict["dev"] | ou_dict["sandbox"])
+            report_name = report_name + "_dev"
+        if "qa" in env:
+            account_list.extend(ou_dict["qa"] | ou_dict["non-production"])
+            report_name = report_name + "_qa"
+        if "prod" in env:
+            account_list.extend(
+                ou_dict["prod"] | ou_dict["production"] | ou_dict["shared services"]
+            )
+            report_name = report_name + "_prod"
+
     if exclude_accounts:
         account_list -= exclude_accounts
     recommendations_list = list()
@@ -216,42 +236,147 @@ def lambda_handler(event, context):
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_threads) as executor:
         worker = partial(retrieve_instance_recommendations, recommendations_list)
         executor.map(worker, account_list)
-    write_to_file("/tmp/a.csv", recommendations_list)
+
+    if event.get("type") == "report":
+        report_name = report_name + "_report.csv"
+    elif event.get("type") == "optimize":
+        report_name = report_name + "_optimize.csv"
+        optimize(recommendations_list)
+
+    write_to_file(report_name, recommendations_list)
+
+
+def get_session(account_id: str) -> boto3.Session:
+    logger.info("Inside function get_session")
+
+    response = sts_client.assume_role(
+        RoleArn="arn:aws:iam::" + account_id + ":role/CMAAdmin",
+        RoleSessionName=f"{account_id}-CMAAdmin",
+    )
+    return boto3.Session(
+        aws_access_key_id=response["Credentials"]["AccessKeyId"],
+        aws_secret_access_key=response["Credentials"]["SecretAccessKey"],
+        aws_session_token=response["Credentials"]["SessionToken"],
+    )
+
+
+def optimize(recommendations_list: list):
+    global sts_client
+    sts_client = boto3.client("sts", config=config)
+    for recommendation in recommendations_list:
+        if recommendation.service == "EC2":
+            try:
+                session = get_session(recommendation.account_id)
+
+                change_ec2_instance_type(
+                    session, recommendation.instance_id, recommendation.recommended_type
+                )
+            except ClientError as e:
+                logger.error(f"Error optimizing EC2 instance: {e}")
+                raise e
+        elif recommendation.service == "RDS":
+            try:
+                session = get_session(recommendation.account_id)
+                change_rds_instance_type(
+                    session,
+                    recommendation.instance_id,
+                    recommendation.recommended_type,
+                )
+
+            except ClientError as e:
+                logger.error(f"Error optimizing EC2 instance: {e}")
+                raise e
+
+
+def change_ec2_instance_type(
+    session: boto3.session, instance_id: str, recommended_type: str
+):
+    ec2 = session.client("ec2")
+    response = ec2.describe_instances(InstanceIds=[instance_id])
+
+    if response["Reservations"]:
+        instance = response["Reservations"][0]["Instances"][0]
+        if instance["State"]["Name"] == "running":
+            # Stop the instance
+            logger.info(f"Stopping instance: {instance_id}")
+            ec2.stop_instances(InstanceIds=[instance_id])
+            waiter = ec2.get_waiter("instance_stopped")
+            waiter.wait(InstanceIds=[instance_id])
+            logger.info(f"Instance {instance_id} stopped.")
+
+    # Modify the instance type
+    logger.info(f"Modifying instance type of {instance_id} to {recommended_type}")
+    ec2.modify_instance_attribute(
+        InstanceId=instance_id,
+        Attribute="instanceType",
+        Value=recommended_type,
+    )
+    logger.info(f"Instance type of {instance_id} changed.")
+
+    # Start the instance
+    logger.info(f"Starting instance: {instance_id}")
+    ec2.start_instances(InstanceIds=[instance_id])
+    waiter = ec2.get_waiter("instance_running")
+    waiter.wait(InstanceIds=[instance_id])
+    logger.info(f"Instance {instance_id} started.")
+
+
+def change_rds_instance_type(
+    session: boto3.session,
+    db_instance_identifier,
+    new_instance_class,
+    apply_immediately=False,
+):
+
+    rds_client = session.client("rds")
+
+    rds_client.modify_db_instance(
+        DBInstanceIdentifier=db_instance_identifier,
+        DBInstanceClass=new_instance_class,
+        ApplyImmediately=apply_immediately,
+    )
+    logger.info(
+        f"Successfully initiated modification for DB instance '{db_instance_identifier}'."
+    )
 
 
 def write_to_file(file_name: str, recommendation_list: list):
-    with open(file_name, "w", newline="") as file:
-        writer = csv.writer(file)
+    s3 = session.client("s3", config=config)
+    buffer = StringIO()
+    writer = csv.writer(buffer)
+
+    writer.writerow(
+        [
+            "Service",
+            "Account",
+            "region",
+            "Instance",
+            "Regular Savings",
+            "Discounted Savings",
+            "Current",
+            "Recommended",
+            "Metrics Status",
+        ]
+    )
+    for recommendation in recommendation_list:
         writer.writerow(
             [
-                "Service",
-                "Account",
-                "region",
-                "Instance",
-                "Regular Savings",
-                "Discounted Savings",
-                "Current",
-                "Recommended",
+                recommendation.service,
+                recommendation.account_id,
+                recommendation.region,
+                recommendation.instance_id,
+                recommendation.regular_savings,
+                recommendation.discount_savings,
+                recommendation.current_type,
+                recommendation.recommended_type,
+                recommendation.external_metrics_status,
             ]
         )
-        for recommendation in recommendation_list:
-            writer.writerow(
-                [
-                    recommendation.service,
-                    recommendation.account_id,
-                    recommendation.region,
-                    recommendation.instance_id,
-                    recommendation.regular_savings,
-                    recommendation.discount_savings,
-                    recommendation.current_type,
-                    recommendation.recommended_type,
-                ]
-            )
-
-    file.close()
+    s3.put_object(Bucket=S3, Key=file_name, Body=buffer.getvalue())
 
 
 class ComputeOptimizer:
+
     def __init__(
         self,
         service,
@@ -262,6 +387,7 @@ class ComputeOptimizer:
         discount_savings,
         current_type,
         recommended_type,
+        external_metrics_status,
     ):
         self.service = service
         self.account_id = account_id
@@ -271,9 +397,10 @@ class ComputeOptimizer:
         self.discount_savings = discount_savings["value"]
         self.current_type = current_type
         self.recommended_type = recommended_type
+        self.external_metrics_status = external_metrics_status
 
     def __str__(self):
-        return "service:{}, account_id: {},region{}, instance_id: {}, regular_savings: {},discount_savings: {}, current_type: {}, recommended_type: {}".format(
+        return "service:{}, account_id: {},region{}, instance_id: {}, regular_savings: {},discount_savings: {}, current_type: {}, recommended_type: {}, external_metrics_status:{}".format(
             self.service,
             self.account_id,
             self.region,
@@ -282,4 +409,5 @@ class ComputeOptimizer:
             self.discount_savings,
             self.current_type,
             self.recommended_type,
+            self.external_metrics_status,
         )

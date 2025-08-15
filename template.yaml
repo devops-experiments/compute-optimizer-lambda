@@ -22,6 +22,7 @@ Resources:
         Variables:
           INCLUDE_ACCOUNTS: []
           EXCLUDE_ACCOUNTS: []
+          S3: cma-aws-prod-1-lambda-source
           LOG_LEVEL: INFO
           MAX_THREADS: 3
       
